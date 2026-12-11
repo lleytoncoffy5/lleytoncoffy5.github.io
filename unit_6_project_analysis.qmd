@@ -1,0 +1,213 @@
+---
+title: "Mapping the Wild"
+subtitle: "A Case Study on Trail Appeal Across National Parks"
+format:
+  html:
+    embed-resources: true
+execute:
+  echo: true
+  warning: true
+  message: true
+  error: true
+---
+
+## Introduction
+
+As the world becomes increasingly online, many are turning to epic hikes to escape technology. In the United States, a variety of dazzling national parks provide great scenery and an opportunity to be active. however, not all hikes are made equal. Using statistical methods, we found that Americans are drawn to hikes with dazzling natural features like sweeping views and waterfalls. the difficulty and length of the hike, as well as the specific national park. Visitors especially love Fort Pickens National Park!
+
+## Model Specification & Interaction Analysis
+
+To analyze the hiking data, we first fit our model. We also will conver the metric units to imperial units. We included the park_name variable as different parks have differing levels of quality. We included the number of reviews, helping to highlight whether general popularity influences perceived quality. The has_waterfall, has_wildlife, and has_views variables help to characterize the different hikes. The length_miles and elevation_gain_yards variables are included to determine whether physical factors impact perception of the hike. Since perceived reward at the end of a hike may justify different routes, we include the interaction route_type:has_views.
+
+```{r}
+# Load libraries
+library(tidyverse)
+library(ggplot2)
+library(jsonlite)
+library(units)
+library(car)
+library(emmeans)
+library(moments)
+
+# Load JSON dataset
+all_trails <- fromJSON("all_trails.json")
+
+# Convert metric units to imperial
+all_trails <- all_trails %>%
+  mutate(
+    length_meters = set_units(length_meters, meters),
+    length_miles = set_units(length_meters, miles),
+    length_miles = drop_units(length_miles)
+  ) %>%
+  mutate(
+    elevation_gain_meters = set_units(elevation_gain_meters, meters),
+    elevation_gain_yards = set_units(elevation_gain_meters, yards),
+    elevation_gain_yards = drop_units(elevation_gain_yards)
+  )
+
+# Fit our ANCOVA model
+ancova_model <- lm(average_rating ~ park_name+
+  difficulty_rating+
+  number_of_reviews+
+  has_waterfall+
+  has_wildlife+
+  length_miles+
+  elevation_gain_yards+
+  route_type*has_views, data = all_trails
+)
+  
+summary(ancova_model)
+  
+```
+
+
+## Decoding the Model
+
+Not all of these different variables are created equally. Some may matter more to the general American hiking public than to others. To highlight this, we run a Type II ANOVA Test to find the significance of these variables.
+
+```{r}
+# Run Type II ANOVA test ro determine significance of route_type * has_views
+car::Anova(ancova_model, type = 2)
+```
+
+Using a chosen significance level of $\alpha=0.05$, we see that some variables are very significant! The different parks do have variable levels of quality, possibly due to priority, access, and general upkeep. Most of the variables have statistical significance, as different features matter in the quality of a hike. Everyone loves a good waterfall! The variables that do not seem as significant is the elevation gain, whether a hike has good views, and the interaction between the type of route and the presence of good views.
+
+```{r}
+# Find marginal means for each route type
+emmeans(
+  ancova_model,
+  specs = ~ route_type
+)
+```
+
+One of the variables with clear statistical significance is the type of route the hike has. Some of the listed types of hikes are out-and-back, a loop, or point-to-point. Here is some helpful data on the preference American voters have for the route type. 
+
+```{r}
+# Find impact of waterfalls on rating
+emmeans(
+  ancova_model,
+  specs = ~ route_type
+)
+```
+
+We see that point-to-point hikes have the strongest preference, with loop being smaller and out-and-back hikes having the lowest marginal mean. To further explore the type of route, we will compare each type to the others. A Tukey adjustment for the following data is made since that kind of adjustment is designed for pairwise comparisons.
+
+```{r}
+# Find marginal means for route type contrasts
+pairwise_comps <- emmeans(ancova_model,
+  specs = pairwise ~ route_type,
+  adjust = "tukey"
+)
+
+pairwise_comps
+
+# Generate interaction plot
+interaction_emmeans <- emmeans(ancova_model, ~ route_type * has_views) %>%
+  as.data.frame()
+
+# Plot one line for hikes with views and one for hikes without
+interaction_emmeans %>%
+  ggplot(aes(x = route_type, y = emmean, color = factor(has_views), group = factor(has_views))) +     
+  geom_point(size = 3) +                       
+  geom_line() +                                
+  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL), width = 0.1) +
+  labs(x = "Route type", y = "Estimated marginal mean rating", color = "Has views", title = "Interaction Between Route Type and Views")
+
+```
+
+We see that the loop type has an advantage over the out-and-back hikes, but not over the point to point hikes. This further cements our conclusion that there is evidence that there is stronger preference for point-to-point hikes.
+
+```{r}
+# Find impact of waterfalls on rating
+emmeans(
+  ancova_model,
+  specs = ~ has_waterfall
+)
+```
+
+We see from this marginal mean that hikes with a waterfall have an increase of 0.16 on the hike rating on average than a hike without a waterfall holding all other variables constant. 
+
+```{r}
+# Find impact of spotting wildlife on rating
+emmeans(
+  ancova_model,
+  specs = ~ has_wildlife
+)
+```
+
+We see from this marginal mean that seeing wildlife results in an increase of 0.09 on the hike rating on average than a hike without wildlife holding all other variables constant, but the difference is not as large as the waterfall gap.
+
+```{r}
+# Find impact of nice views on rating
+emmeans(
+  ancova_model,
+  specs = ~ has_views*route_type
+)
+```
+
+We see here that having views on a loop actually result in a slightly lower rating of 0.01. However, having views increases the satisfaction by 0.21 in an out-and-back hike, but has a 0.22 drop in the rating when a point-to-point hike has views. Yet, just being a point-to-point hike results in a rating above the others. Therefore, the most significant feature on its own is the lack of views on a point-to-point hike with waterfalls also providing a close serious upgrade to a hike.
+
+## Leveling the Playing Field: Adjusted Park Leaderboards
+
+From our previous tests, we saw that which park the hike is at has a statistically significant relationship with rating. Here, we give the estimated rating holding other variables constant for each park and then graph the parks from highest to lowest, highest being the park on the top.
+
+```{r}
+# Initialize the marginal means based on park_name
+park_emmeans <- emmeans(
+  ancova_model,
+  specs = ~ park_name
+) %>%
+  as.data.frame()
+
+park_emmeans
+
+# Plot the estimated marginal means from highest to lowest for the national parks
+park_emmeans_graph <- park_emmeans %>%
+  ggplot(aes(x = reorder(park_name, emmean), y = emmean)) +
+  geom_point(size = 2) +                      
+  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL), width = 0.2) +
+  coord_flip() +                               
+  labs(x = "Park", y = "Estimated marginal mean rating", title = 
+  "Parks Ordered by Marginal Mean Rating")
+
+park_emmeans_graph
+```
+
+We see that Fort Pickens National Park in Florida is a crowd favorite with a whopping estimated rating of 4.83. That is a far cry from the lowest rated national park, Isle Royale National Park in Michigan. Perhaps its the military architecture that keeps them coming!
+
+## Auditing the Machinery (Testing Assumptions)
+
+Not every model is full-proof, so here, we see where our model may fail us!
+
+```{r}
+# Initialize diagnistic info for our ANCOVA model
+model_diagnostic_info <- broom::augment(ancova_model)
+
+# Generate the fitted vs residuals plot
+ggplot(data = model_diagnostic_info, aes(x = .fitted, y = .resid)) + 
+  geom_point() + 
+  geom_smooth(se = FALSE, method = "lm")
+
+# Generate added-variable plots
+car::avPlots(ancova_model)
+```
+
+From the general model graph of fitted values vs residuals along with the added-variable plots, we see a general keeping of the linearity assumption. This is due to the general equal hovering around 0, even if there is negative slope in the lines. The line of best fit is still centered at 0. Unfortunately, we don't see equal spread because of the slope of the parallel lines.
+
+Testing independence, each hike is assumed to be independent as the quality of one hike cannot influence another hike as they are in physically separate locations and the path itself does not inhibit the quality of a different path.
+
+```{r}
+# Generate the residuals density plot
+ggplot(data = model_diagnostic_info, aes(x = .resid)) + 
+  geom_density()
+
+# Find the skewness of the residuals density plot
+moments::skewness(model_diagnostic_info$.resid)
+
+# Find size of sample
+all_trails %>%
+  nrow()
+```
+
+Unfortunately, our model fails at the normality assumption. Here, we see that the residuals have significant left skew and a skewness value of -2.952988. This result, along with the violation of our equal spread assumption, may result in a failure to give accurate F-statistics, p-values, and confidence intervals. However, the large size of the sample size, which we see to be 3313, allows for the Central Limit Theorem to allow us to keep using the data.
+
